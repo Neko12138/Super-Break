@@ -7,6 +7,9 @@ const PADDLE_WIDTH = 290;
 const BALL_RADIUS = 10;
 const BALL_SPEED = 850;
 const MIDDLE_LAYER = 1;
+const BRICK_POINTS = 100;
+const DEPTH_BONUS = 100;
+const DEPTH_TRAVEL_MS = 240;
 
 // Physics runs in the same X/Y space on every layer. Only drawing uses this projection.
 const LAYERS = [
@@ -22,10 +25,17 @@ class GameScene extends Phaser.Scene {
 
     create() {
         this.layer = MIDDLE_LAYER;
+        this.depthFrom = MIDDLE_LAYER;
+        this.depthStartedAt = -DEPTH_TRAVEL_MS;
         this.lives = 3;
+        this.score = 0;
+        this.depthShot = false;
         this.started = false;
         this.finished = false;
         this.pointerX = null;
+        this.ballTrail = [];
+        this.nextTrailSample = 0;
+        this.hitFeedbackUntil = 0;
 
         this.physics.world.setBounds(WALL_MARGIN, FIELD_TOP, GAME_WIDTH - 2 * WALL_MARGIN, GAME_HEIGHT);
         this.physics.world.setBoundsCollision(true, true, true, false);
@@ -45,19 +55,34 @@ class GameScene extends Phaser.Scene {
         this.physics.add.collider(this.ball, this.paddle, this.onPaddleHit,
             (ball) => this.started && ball.body.velocity.y > 0, this);
         this.physics.add.collider(this.ball, this.bricks, this.onBrickHit,
-            (ball, brick) => this.started && brick.layer === this.layer, this);
+            (ball, brick) => this.started && brick.layer === this.layer && this.depthProgress() === 1, this);
 
         this.hud = this.add.text(48, 30, '', { fontFamily: 'monospace', fontSize: '28px' });
+        this.layerProgress = this.add.text(GAME_WIDTH - 48, 30, '', {
+            fontFamily: 'monospace', fontSize: '26px'
+        }).setOrigin(1, 0);
+        this.add.text(1868, 242, 'Z', {
+            fontFamily: 'monospace', fontSize: '26px', color: '#ffffff'
+        }).setOrigin(0.5);
+        for (const [index, layer] of LAYERS.entries()) {
+            this.add.text(1868, 347 + index * 176, layer.name, {
+                fontFamily: 'monospace', fontSize: '19px',
+                color: `#${layer.color.toString(16).padStart(6, '0')}`
+            }).setOrigin(0.5);
+        }
+        this.hitFeedback = this.add.text(48, 980, '', {
+            fontFamily: 'monospace', fontSize: '25px', color: '#ffffff'
+        });
         this.add.text(48, 1024, 'MOUSE / A D / ARROWS TO MOVE     CLICK / SPACE TO SERVE',
             { fontFamily: 'monospace', fontSize: '25px', color: '#9eabc4' });
         this.status = this.add.text(GAME_WIDTH / 2, 540, '', {
             fontFamily: 'monospace', fontSize: '34px', backgroundColor: '#101523',
             padding: { x: 20, y: 12 }
         }).setOrigin(0.5);
-        this.zoneLabels = ['FARTHER', 'STAY', 'NEARER'].map((label) =>
+        this.zoneLabels = ['FAR', 'STAY', 'NEAR'].map((label) =>
             this.add.text(0, 0, label, {
-                fontFamily: 'monospace', fontSize: '21px', color: '#e3ebff'
-            }).setOrigin(0.5, 0));
+                fontFamily: 'monospace', fontSize: '22px', fontStyle: 'bold', color: '#090d18'
+            }).setOrigin(0.5));
 
         this.createControls();
         this.drawPlayfield();
@@ -65,9 +90,9 @@ class GameScene extends Phaser.Scene {
 
     createBricks() {
         const positions = [
-            [[540, 310], [960, 375]],
-            [[960, 375], [1380, 310]],
-            [[960, 375], [1320, 235]]
+            [[445, 330], [960, 420], [1475, 330]],
+            [[600, 280], [960, 375], [1320, 280]],
+            [[480, 230], [960, 315], [1440, 230]]
         ];
         LAYERS.forEach((_, layer) => {
             for (const [x, y] of positions[layer]) {
@@ -108,7 +133,20 @@ class GameScene extends Phaser.Scene {
             (ball.body.center.x - paddle.body.center.x) / (PADDLE_WIDTH / 2), -1, 1
         );
         const layerStep = offset < -1 / 3 ? 1 : offset > 1 / 3 ? -1 : 0;
+        const previousLayer = this.layer;
+        const depthBeforeHit = this.currentDepth();
         this.layer = Phaser.Math.Clamp(this.layer + layerStep, 0, LAYERS.length - 1);
+        const { name, speedLabel } = LAYERS[this.layer];
+        this.depthShot = previousLayer !== this.layer;
+        if (this.depthShot) {
+            this.depthFrom = depthBeforeHit;
+            this.depthStartedAt = this.time.now;
+            this.hitFeedback.setText(`${LAYERS[previousLayer].name} → ${name} / ${speedLabel} / BONUS SHOT`);
+        } else {
+            const reason = layerStep === 0 ? 'CENTER HIT' : 'DEPTH LIMIT';
+            this.hitFeedback.setText(`${reason} / STAY AT ${name}`);
+        }
+        this.hitFeedbackUntil = this.time.now + 900;
 
         const angle = offset * Math.PI / 3;
         const speed = BALL_SPEED * LAYERS[this.layer].speed;
@@ -116,9 +154,17 @@ class GameScene extends Phaser.Scene {
     }
 
     onBrickHit(ball, brick) {
+        const bonus = this.depthShot ? DEPTH_BONUS : 0;
+        this.depthShot = false;
+        this.score += BRICK_POINTS + bonus;
         brick.destroy();
+        const remaining = this.bricks.getChildren().some((other) => other.layer === this.layer);
+        const points = bonus ? `DEPTH SHOT +${BRICK_POINTS + bonus}` : `BRICK +${BRICK_POINTS}`;
+        const cleared = remaining ? '' : ` / ${LAYERS[this.layer].name} CLEARED`;
+        this.hitFeedback.setText(points + cleared);
+        this.hitFeedbackUntil = this.time.now + 1100;
         if (this.bricks.getLength() === 0) {
-            this.endGame('ALL LAYERS CLEARED');
+            this.endGame(`ALL LAYERS CLEARED / SCORE ${this.score}`);
         }
     }
 
@@ -133,7 +179,7 @@ class GameScene extends Phaser.Scene {
         const left = this.cursors.left.isDown || this.keys.A.isDown;
         const right = this.cursors.right.isDown || this.keys.D.isDown;
         const direction = Number(right) - Number(left);
-        const scale = LAYERS[this.layer].scale;
+        const { scale } = this.depthProjection(this.currentDepth());
         let x = this.paddle.x;
         if (direction !== 0) {
             this.pointerX = null;
@@ -148,8 +194,29 @@ class GameScene extends Phaser.Scene {
         );
     }
 
-    project(x, y, layer) {
-        const { scale, top } = LAYERS[layer];
+    depthProgress() {
+        return Phaser.Math.Clamp((this.time.now - this.depthStartedAt) / DEPTH_TRAVEL_MS, 0, 1);
+    }
+
+    currentDepth() {
+        const progress = this.depthProgress();
+        const eased = progress * progress * (3 - 2 * progress);
+        return this.depthFrom + (this.layer - this.depthFrom) * eased;
+    }
+
+    depthProjection(depth) {
+        const lower = Math.floor(depth);
+        const near = LAYERS[lower];
+        const far = LAYERS[Math.min(lower + 1, LAYERS.length - 1)];
+        const fraction = depth - lower;
+        return {
+            scale: near.scale + (far.scale - near.scale) * fraction,
+            top: near.top + (far.top - near.top) * fraction
+        };
+    }
+
+    project(x, y, depth) {
+        const { scale, top } = this.depthProjection(depth);
         return {
             x: GAME_WIDTH / 2 + (x - GAME_WIDTH / 2) * scale,
             y: top + (y - FIELD_TOP) * scale * 0.76
@@ -159,8 +226,21 @@ class GameScene extends Phaser.Scene {
     drawPlayfield() {
         const g = this.playfield;
         g.clear();
+        const depth = this.currentDepth();
+        const axisX = 1868;
+        const axisTop = 320;
+        const axisSpacing = 176;
+        g.lineStyle(2, 0x8093be, 0.55);
+        g.lineBetween(axisX, axisTop, axisX, axisTop + 2 * axisSpacing);
+        for (const [index, layer] of LAYERS.entries()) {
+            g.fillStyle(layer.color, 0.45);
+            g.fillCircle(axisX, axisTop + index * axisSpacing, 7);
+        }
+        g.fillStyle(0xffffff);
+        g.fillCircle(axisX, axisTop + depth * axisSpacing, 9);
 
         const rightWall = GAME_WIDTH - WALL_MARGIN;
+        const bricksByLayer = [0, 0, 0];
         const corners = [[WALL_MARGIN, FIELD_TOP], [rightWall, FIELD_TOP],
             [WALL_MARGIN, PADDLE_Y], [rightWall, PADDLE_Y]];
         g.lineStyle(2, 0x8093be, 0.35);
@@ -182,6 +262,7 @@ class GameScene extends Phaser.Scene {
                 if (brick.layer !== layer) {
                     continue;
                 }
+                bricksByLayer[layer] += 1;
                 const point = this.project(brick.x - brick.width / 2, brick.y - brick.height / 2, layer);
                 const width = brick.width * scale;
                 const height = brick.height * scale * 0.76;
@@ -192,26 +273,44 @@ class GameScene extends Phaser.Scene {
             }
         }
 
-        const { name, color, scale, speedLabel } = LAYERS[this.layer];
+        const { name, color, speedLabel } = LAYERS[this.layer];
+        const { scale } = this.depthProjection(depth);
         const zoneWidth = PADDLE_WIDTH / 3;
         const zoneColors = [LAYERS[2].color, color, LAYERS[0].color];
+        const paddleLeft = this.project(this.paddle.x - PADDLE_WIDTH / 2, PADDLE_Y, depth);
+        const paddleWidth = PADDLE_WIDTH * scale;
+        // Keep the visible height readable even while the paddle shrinks in depth.
+        g.fillStyle(0x090d18);
+        g.fillRect(paddleLeft.x - 4, paddleLeft.y - 20, paddleWidth + 8, 40);
+        g.lineStyle(2, 0xffffff);
+        g.strokeRect(paddleLeft.x - 3, paddleLeft.y - 19, paddleWidth + 6, 38);
         this.zoneLabels.forEach((label, zone) => {
-            const left = this.paddle.x - PADDLE_WIDTH / 2 + zone * zoneWidth;
-            const point = this.project(left, PADDLE_Y, this.layer);
+            const left = paddleLeft.x + zone * zoneWidth * scale;
             const atLimit = (zone === 0 && this.layer === 2) || (zone === 2 && this.layer === 0);
-            g.fillStyle(zoneColors[zone], atLimit ? 0.25 : 0.95);
-            g.fillRect(point.x + 2, point.y - 6, zoneWidth * scale - 4, 12);
-            label.setPosition(point.x + zoneWidth * scale / 2, point.y + 12).setAlpha(atLimit ? 0.4 : 1);
+            g.fillStyle(atLimit ? 0x333c50 : zoneColors[zone]);
+            g.fillRect(left + 2, paddleLeft.y - 15, zoneWidth * scale - 4, 30);
+            label.setPosition(left + zoneWidth * scale / 2, paddleLeft.y)
+                .setColor(atLimit ? '#e3ebff' : '#090d18');
         });
 
-        const ball = this.project(this.ball.x, this.ball.y, this.layer);
+        this.ballTrail.forEach((point, index) => {
+            const strength = (index + 1) / this.ballTrail.length;
+            g.fillStyle(color, 0.38 * strength);
+            g.fillCircle(point.x, point.y, 3 + 4 * strength);
+        });
+        const ball = this.project(this.ball.x, this.ball.y, depth);
         g.fillStyle(color, 0.25);
-        g.fillCircle(ball.x, ball.y, BALL_RADIUS * scale * 2);
+        g.fillCircle(ball.x, ball.y, Math.max(9, BALL_RADIUS * scale) * 2);
+        g.lineStyle(2, color);
+        g.strokeCircle(ball.x, ball.y, Math.max(9, BALL_RADIUS * scale) + 2);
         g.fillStyle(0xffffff, 1);
-        g.fillCircle(ball.x, ball.y, BALL_RADIUS * scale);
+        g.fillCircle(ball.x, ball.y, Math.max(9, BALL_RADIUS * scale));
 
-        this.hud.setText(`DEPTH ${name}    SPEED ${speedLabel}    BRICKS ${this.bricks.getLength()}    LIVES ${this.lives}`);
+        const depthLabel = this.depthProgress() === 1 ? name : `TO ${name}`;
+        this.hud.setText(`DEPTH ${depthLabel}    SPEED ${speedLabel}    SCORE ${this.score}    LIVES ${this.lives}`);
         this.hud.setTint(color);
+        this.layerProgress.setText(LAYERS.map((layer, index) =>
+            `${layer.name}: ${bricksByLayer[index] || 'CLEAR'}`).join('    '));
         this.status.setVisible(!this.started);
         if (!this.started && !this.finished) {
             this.status.setText('CLICK / SPACE TO SERVE');
@@ -223,17 +322,34 @@ class GameScene extends Phaser.Scene {
             this.updatePaddle(delta);
             if (this.started && this.ball.y > GAME_HEIGHT) {
                 this.lives -= 1;
+                this.depthShot = false;
                 this.ball.body.stop();
                 if (this.lives === 0) {
-                    this.endGame('GAME OVER');
+                    this.endGame(`GAME OVER / SCORE ${this.score}`);
                 } else {
                     this.layer = MIDDLE_LAYER;
+                    this.depthFrom = MIDDLE_LAYER;
+                    this.depthStartedAt = time - DEPTH_TRAVEL_MS;
                     this.started = false;
                 }
             }
             if (!this.started && !this.finished) {
                 this.ball.body.reset(this.paddle.x, PADDLE_Y - 42);
             }
+        }
+        if (!this.started) {
+            this.ballTrail.length = 0;
+        } else if (time >= this.nextTrailSample) {
+            this.ballTrail.push(this.project(this.ball.x, this.ball.y, this.currentDepth()));
+            if (this.ballTrail.length > 6) {
+                this.ballTrail.shift();
+            }
+            this.nextTrailSample = time + 25;
+        }
+        if (!this.started || time >= this.hitFeedbackUntil) {
+            this.hitFeedback.setText(this.depthShot
+                ? 'BONUS SHOT / HIT A BRICK BEFORE THE NEXT PADDLE BOUNCE'
+                : 'CLEAR ALL 3 LAYERS / HIT A BRICK AFTER SWITCHING DEPTH FOR BONUS POINTS');
         }
         this.drawPlayfield();
     }
