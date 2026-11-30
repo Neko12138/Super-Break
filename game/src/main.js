@@ -7,6 +7,7 @@ const OUTER_RADIUS = 485;
 const INNER_RADIUS = 168;
 const BALL_RADIUS = 13;
 const BALL_SPEED = 0.00034;
+const ROTATION_DURATION = 135;
 const PADDLE_SPEED = 0.00072;
 const PADDLE_WIDTH = 0.31;
 const PADDLE_DEPTH = 0.89;
@@ -24,7 +25,8 @@ class HexBreakoutScene extends Phaser.Scene {
     create() {
         this.graphics = this.add.graphics();
         this.keys = this.input.keyboard.addKeys('A,D');
-        this.cursors = this.input.keyboard.createCursorKeys();
+        this.input.keyboard.on('keydown-Q', () => this.rotateBoard(-1));
+        this.input.keyboard.on('keydown-E', () => this.rotateBoard(1));
         this.input.keyboard.on('keydown-SPACE', this.launchBall, this);
         this.heldDirection = 0;
         this.directionOrientation = 1;
@@ -36,7 +38,7 @@ class HexBreakoutScene extends Phaser.Scene {
             fontFamily: 'monospace', fontSize: '20px', color: '#46eaff', lineSpacing: 7
         });
         this.add.text(GAME_WIDTH / 2, 1038,
-            'A / D OR LEFT / RIGHT: MOVE AROUND THE SIX FACES     SPACE: LAUNCH / RESTART', {
+            'A / D: MOVE ACTIVE PADDLE     Q / E: ROTATE ONE FACE     SPACE: LAUNCH / RESTART', {
                 fontFamily: 'monospace', fontSize: '20px', color: '#6d7fa0'
             }).setOrigin(0.5);
         this.message = this.add.text(GAME_WIDTH / 2, 520, '', {
@@ -52,7 +54,13 @@ class HexBreakoutScene extends Phaser.Scene {
         this.score = 0;
         this.started = false;
         this.finished = false;
+        this.paddlePositions = Array(FACE_COUNT).fill(0.5);
+        this.paddleMotion = 0;
         this.paddleS = 2.5;
+        this.rotation = 0;
+        this.rotationFrom = 0;
+        this.rotationTo = 0;
+        this.rotationTime = ROTATION_DURATION;
         this.ballS = this.paddleS;
         this.ballV = PADDLE_DEPTH - 0.055;
         this.ballVelocityS = 0.00011;
@@ -102,7 +110,7 @@ class HexBreakoutScene extends Phaser.Scene {
     }
 
     polygonPoint(radius, vertex) {
-        const angle = -Math.PI / 2 + vertex * TAU / FACE_COUNT;
+        const angle = -Math.PI / 2 + (vertex + this.rotation + 0.5) * TAU / FACE_COUNT;
         return {
             x: CENTER.x + Math.cos(angle) * radius,
             y: CENTER.y + Math.sin(angle) * radius
@@ -132,29 +140,43 @@ class HexBreakoutScene extends Phaser.Scene {
         return Phaser.Math.Linear(INNER_RADIUS / OUTER_RADIUS, 1, v);
     }
 
-    movePaddle(delta) {
-        const left = this.keys.A.isDown || this.cursors.left.isDown;
-        const right = this.keys.D.isDown || this.cursors.right.isDown;
-        const rawDirection = Number(right) - Number(left);
+    rotateBoard(direction) {
+        if (this.rotationTime < ROTATION_DURATION || this.finished) return;
+        this.rotationFrom = this.rotationTo;
+        this.rotationTo += direction;
+        this.rotationTime = 0;
+        this.syncActivePaddle();
+    }
 
-        if (rawDirection === 0) {
-            this.heldDirection = 0;
-        } else if (rawDirection !== this.heldDirection) {
-            // A fresh press updates the visual left/right mapping on the two top
-            // or two bottom faces. The vertical side faces inherit the previous
-            // mapping, avoiding an ambiguous reversal while travelling around a corner.
-            const face = this.faceOf(this.paddleS);
-            if (face === 0 || face === 5) {
-                this.directionOrientation = 1;
-            } else if (face === 2 || face === 3) {
-                this.directionOrientation = -1;
-            }
-            this.heldDirection = rawDirection;
+    activeFace() {
+        return Phaser.Math.Wrap(2 - this.rotationTo, 0, FACE_COUNT);
+    }
+
+    syncActivePaddle() {
+        const face = this.activeFace();
+        this.paddleS = face + this.paddlePositions[face];
+    }
+
+    updateRotation(delta) {
+        if (this.rotationTime < ROTATION_DURATION) {
+            this.rotationTime = Math.min(ROTATION_DURATION, this.rotationTime + delta);
+            const t = this.rotationTime / ROTATION_DURATION;
+            const eased = 1 - (1 - t) ** 3;
+            this.rotation = Phaser.Math.Linear(this.rotationFrom, this.rotationTo, eased);
         }
-
-        const direction = rawDirection * this.directionOrientation;
-        this.paddleS = this.wrapSurface(this.paddleS + direction * PADDLE_SPEED * delta);
-
+        const face = this.activeFace();
+        // On the bottom face, increasing local u points screen-left.
+        // Reverse the local movement so A/D always mean visual left/right.
+        const direction = this.rotationTime < ROTATION_DURATION
+            ? 0
+            : Number(this.keys.A.isDown) - Number(this.keys.D.isDown);
+        const previousPosition = this.paddlePositions[face];
+        this.paddlePositions[face] = Phaser.Math.Clamp(
+            previousPosition + direction * PADDLE_SPEED * delta,
+            PADDLE_WIDTH / 2, 1 - PADDLE_WIDTH / 2
+        );
+        this.paddleMotion = Math.sign(this.paddlePositions[face] - previousPosition);
+        this.syncActivePaddle();
         if (!this.started) {
             this.ballS = this.paddleS;
             this.ballV = PADDLE_DEPTH - 0.055;
@@ -176,11 +198,13 @@ class HexBreakoutScene extends Phaser.Scene {
 
         if (previousV < PADDLE_DEPTH && this.ballV >= PADDLE_DEPTH && this.ballVelocityV > 0) {
             const paddleDelta = this.shortestSurfaceDelta(this.ballS, this.paddleS);
-            if (Math.abs(paddleDelta) <= PADDLE_WIDTH / 2) {
+            if (this.faceOf(this.ballS) === this.activeFace() &&
+                Math.abs(paddleDelta) <= PADDLE_WIDTH / 2) {
                 this.ballV = PADDLE_DEPTH;
                 const aim = Phaser.Math.Clamp(paddleDelta / (PADDLE_WIDTH / 2), -1, 1);
                 this.ballVelocityS = Phaser.Math.Clamp(
-                    this.ballVelocityS + aim * 0.00018, -0.00028, 0.00028
+                    aim * 0.00020 + this.paddleMotion * 0.00019 + this.ballVelocityS * 0.18,
+                    -0.00028, 0.00028
                 );
                 this.ballVelocityV = -Math.sqrt(
                     Math.max(BALL_SPEED ** 2 - this.ballVelocityS ** 2, 0.00000001)
@@ -308,13 +332,14 @@ class HexBreakoutScene extends Phaser.Scene {
     }
 
     drawPaddle(g) {
-        for (const piece of this.splitAcrossFaces(this.paddleS, PADDLE_WIDTH)) {
-            const color = FACE_COLORS[piece.face];
-            const centerA = this.project(piece.face, piece.u0, PADDLE_DEPTH);
-            const centerB = this.project(piece.face, piece.u1, PADDLE_DEPTH);
-            g.lineStyle(7, color, 0.32);
+        for (let face = 0; face < FACE_COUNT; face += 1) {
+            const center = this.paddlePositions[face];
+            const centerA = this.project(face, center - PADDLE_WIDTH / 2, PADDLE_DEPTH);
+            const centerB = this.project(face, center + PADDLE_WIDTH / 2, PADDLE_DEPTH);
+            const active = face === this.activeFace();
+            g.lineStyle(7, FACE_COLORS[face], active ? 0.42 : 0.1);
             g.lineBetween(centerA.x, centerA.y, centerB.x, centerB.y);
-            g.lineStyle(3, 0xffffff, 0.88);
+            g.lineStyle(3, active ? 0xffffff : 0x6e7890, active ? 0.95 : 0.35);
             g.lineBetween(centerA.x, centerA.y, centerB.x, centerB.y);
         }
     }
@@ -349,7 +374,7 @@ class HexBreakoutScene extends Phaser.Scene {
 
         const remaining = this.bricks.filter((brick) => brick.alive).length;
         this.hud.setText(
-            `BALL FACE ${this.faceOf(this.ballS) + 1}    PADDLE FACE ${this.faceOf(this.paddleS) + 1}\n` +
+            `BALL FACE ${this.faceOf(this.ballS) + 1}    ACTIVE FACE ${this.activeFace() + 1}\n` +
             `BRICKS ${remaining}/${FACE_COUNT * BRICK_ROWS * BRICK_COLUMNS}    ` +
             `SCORE ${this.score}    LIVES ${this.lives}`
         );
@@ -366,7 +391,7 @@ class HexBreakoutScene extends Phaser.Scene {
 
     update(time, delta) {
         const safeDelta = Math.min(delta, 34);
-        this.movePaddle(safeDelta);
+        this.updateRotation(safeDelta);
         this.updateBall(safeDelta);
         this.draw();
     }
